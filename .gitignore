@@ -9,3 +9,5 @@ build/
 .DS_Store
 
 compile_commands.json
+
+pin-app/obj-intel64/
