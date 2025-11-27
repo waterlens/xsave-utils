@@ -20,7 +20,7 @@
 ###### Place all generic definitions here ######
 
 # Define the SDE example pin tools to build
-SDE_TOOLS := example
+SDE_TOOLS := rewrite
 PINPLAY_TOOLS :=
 
 ifneq ($(OS),Windows_NT)
