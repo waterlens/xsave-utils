@@ -1,5 +1,7 @@
 add_rules("mode.debug", "mode.release")
 
+set_languages("c++17")
+
 target("xsave-area-probe")
     set_kind("binary")
     add_files("src/probe.cpp")

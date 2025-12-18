@@ -30,6 +30,8 @@ constexpr uint64_t XFEATURE_MASK_XTILEDATA = (1ULL << 18); // AMX Tile Data
 
 constexpr uint64_t XFEATURE_MASK_APX = (1ULL << 19);
 
+enum class XsaveFuncType { XSAVE64, XSAVEC64, XSAVEOPT64 };
+
 // --- Global Feature Flags ---
 bool g_has_apx = false;
 bool g_has_avx10 = false;
@@ -60,15 +62,32 @@ void check_extended_features() {
     std::cout << " [INFO] APX Detected." << std::endl;
   }
 }
+bool check_xsave_variants(XsaveFuncType ty) {
+  int regs[4];
+  bool has_xsave;
+
+  cpuid(1, 0, regs);
+  has_xsave = (regs[2] >> 27) & 1; // OSXSAVE
+  if (ty == XsaveFuncType::XSAVE64) {
+    return has_xsave;
+  }
+
+  if (has_xsave) {
+    cpuid(0xd, 1, regs);
+    if (ty == XsaveFuncType::XSAVEOPT64) {
+      return (regs[0] & 1) != 0; // Bit 0: XSAVEOPT
+    } else if (ty == XsaveFuncType::XSAVEC64) {
+      return (regs[0] & 2) != 0; // Bit 1: XSAVEC
+    }
+  }
+
+  return false;
+}
 
 // Read XCR0 (Extended Control Register 0)
 uint64_t get_xcr0() {
-  int regs[4];
-  cpuid(1, 0, regs);
-  // Check OSXSAVE (ECX bit 27)
-  if (!((regs[2] >> 27) & 1)) {
+  if (!check_xsave_variants(XsaveFuncType::XSAVE64))
     return 0;
-  }
   return _xgetbv(0);
 }
 
@@ -114,8 +133,7 @@ __attribute__((target("amx-tile"))) void pollute_amx() {
 // 4. Pollute APX (Advanced Performance Extensions)
 // Attempts to dirty the new GPRs (R16-R31) which might trigger state changes
 // in the reused MPX area or extended XSAVE areas.
-__attribute__((target("apxf")))
-void pollute_apx() {
+__attribute__((target("apxf"))) void pollute_apx() {
   std::cout << "    -> Polluting APX State (R16-R31)..." << std::endl;
   // Inline assembly to write to r16 and r17
   // We use hex constants to ensure identifiable patterns in memory
@@ -124,16 +142,78 @@ void pollute_apx() {
                    : "r16", "r17");
   std::cout << "       (R16/R17 modified via inline asm)" << std::endl;
 }
+template <XsaveFuncType Ty>
+__attribute__((target("xsave,xsaveopt,xsavec"))) void check(uint8_t *buffer) {
+  std::string_view name;
+  if constexpr (Ty == XsaveFuncType::XSAVE64) {
+    name = "XSAVE64";
+  } else if constexpr (Ty == XsaveFuncType::XSAVEC64) {
+    name = "XSAVEC64";
+  } else if constexpr (Ty == XsaveFuncType::XSAVEOPT64) {
+    name = "XSAVEOPT64";
+  }
+
+  std::cout << "================================================" << std::endl;
+  std::cout << ">>> Executing " << name << "..." << std::endl;
+
+  if (!check_xsave_variants(Ty)) {
+    std::cout << "[!] " << name << " not supported on this CPU. Skipping."
+              << std::endl;
+    return;
+  }
+
+  std::memset(buffer, SENTINEL_VAL, BUFFER_SIZE);
+
+  if constexpr (Ty == XsaveFuncType::XSAVE64) {
+    _xsave64(buffer, -1ULL);
+  } else if constexpr (Ty == XsaveFuncType::XSAVEC64) {
+    _xsavec64(buffer, -1ULL);
+  } else if constexpr (Ty == XsaveFuncType::XSAVEOPT64) {
+    _xsaveopt64(buffer, -1ULL);
+  }
+
+  // 4. Analyze Buffer
+  uint8_t *byte_ptr = static_cast<uint8_t *>(buffer);
+  size_t first_mod = BUFFER_SIZE, last_mod = 0;
+  bool modified = false;
+
+  for (size_t i = 0; i < BUFFER_SIZE; i++) {
+    if (byte_ptr[i] != SENTINEL_VAL) {
+      if (!modified)
+        first_mod = i;
+      last_mod = i;
+      modified = true;
+    }
+  }
+
+  if (!modified) {
+    std::cout << "[!] WARNING: No changes detected." << std::endl;
+  } else {
+    std::cout << "XSAVE Analysis:" << std::endl;
+    std::cout << "  Start: " << first_mod << " (0x" << std::hex
+              << first_mod << ")" << std::dec << std::endl;
+    std::cout << "  End:   " << last_mod << " (0x" << std::hex
+              << last_mod << ")" << std::dec << std::endl;
+    // print first 64 modified bytes in compact hex format
+    std::cout << "  Modified Bytes (first 64):" << std::endl;
+    size_t to_print =
+        std::min(static_cast<size_t>(64), last_mod - first_mod + 1);
+    for (size_t i = 0; i < to_print; i++) {
+      if (i % 16 == 0)
+        std::cout << "    ";
+      std::cout << std::hex << std::setw(2) << std::setfill('0')
+                << static_cast<int>(byte_ptr[first_mod + i]) << " ";
+      if ((i + 1) % 16 == 0)
+        std::cout << std::endl;
+    }
+  }
+  std::cout << "------------------------------------------------" << std::endl;
+}
 
 int main() {
   std::cout << "================================================" << std::endl;
   std::cout << "      XSAVE State Pollution (APX/AVX10)         " << std::endl;
   std::cout << "================================================" << std::endl;
-
-  void *buffer = aligned_alloc(64, BUFFER_SIZE);
-  if (!buffer)
-    return -1;
-  std::memset(buffer, SENTINEL_VAL, BUFFER_SIZE);
 
   // 1. Detect HW Features
   check_extended_features();
@@ -144,7 +224,6 @@ int main() {
 
   if (xcr0 == 0) {
     std::cerr << "FATAL: XSAVE not enabled." << std::endl;
-    free(buffer);
     return -1;
   }
 
@@ -171,35 +250,13 @@ int main() {
               << std::endl;
   }
 
-  std::cout << "================================================" << std::endl;
-  std::cout << ">>> Executing XSAVE64..." << std::endl;
+  void *buffer = aligned_alloc(64, BUFFER_SIZE);
+  if (!buffer)
+    return -1;
 
-  _xsave64(buffer, 0xFFFFFFFFFFFFFFFF);
-
-  // 4. Analyze Buffer
-  uint8_t *byte_ptr = static_cast<uint8_t *>(buffer);
-  size_t first_mod = BUFFER_SIZE, last_mod = 0;
-  bool modified = false;
-
-  for (size_t i = 0; i < BUFFER_SIZE; i++) {
-    if (byte_ptr[i] != SENTINEL_VAL) {
-      if (!modified)
-        first_mod = i;
-      last_mod = i;
-      modified = true;
-    }
-  }
-
-  if (!modified) {
-    std::cout << "[!] WARNING: No changes detected." << std::endl;
-  } else {
-    std::cout << "XSAVE Analysis:" << std::endl;
-    std::cout << "  Start: " << std::setw(6) << first_mod << " (0x" << std::hex
-              << first_mod << ")" << std::dec << std::endl;
-    std::cout << "  End:   " << std::setw(6) << last_mod << " (0x" << std::hex
-              << last_mod << ")" << std::dec << std::endl;
-  }
-  std::cout << "------------------------------------------------" << std::endl;
+  check<XsaveFuncType::XSAVE64>(static_cast<uint8_t *>(buffer));
+  check<XsaveFuncType::XSAVEC64>(static_cast<uint8_t *>(buffer));
+  check<XsaveFuncType::XSAVEOPT64>(static_cast<uint8_t *>(buffer));
 
   free(buffer);
   return 0;

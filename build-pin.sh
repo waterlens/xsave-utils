@@ -2,4 +2,4 @@
 
 set -e
 export SDE_BUILD_KIT=/opt/intel-sde
-make
+make -C pin-app

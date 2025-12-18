@@ -71,9 +71,10 @@ def check_sde_exists(path):
         return True
     return False
 
-def run_test(arch, target_cmd):
-    # sde -<arch> -- <target_executable> <args>
-    sde_args = [SDE_PATH, f"-{arch}", "--"] + target_cmd
+def run_test(arch, extra_sde_flags, target_cmd):
+    # sde -<arch> [extra_flags] -- <target_executable> <args>
+    # e.g. sde -future -t64 path/to.so -- ./program
+    sde_args = [SDE_PATH, f"-{arch}"] + extra_sde_flags + ["--"] + target_cmd
     
     print(f"[*] Testing architecture: {arch.upper()} ...", end=" ", flush=True)
     
@@ -109,11 +110,26 @@ def run_test(arch, target_cmd):
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python sde-probe.py <path_to_executable> [args...]")
-        print("Example: python sde-probe.py ./my_program argument1")
+        print("Usage: python sde-probe.py [sde_flags...] -- <path_to_executable> [args...]")
+        print("Example 1 (Basic): python sde-probe.py ./my_program argument1")
+        print("Example 2 (With Pin Tool): python sde-probe.py -t64 pin-app/obj-intel64/rewrite.so -- ./my_program")
         sys.exit(1)
+    
+    all_args = sys.argv[1:]
+    
+    sde_extra_flags = []
+    target_command = []
+    
+    if "--" in all_args:
+        split_index = all_args.index("--")
+        sde_extra_flags = all_args[:split_index]
+        target_command = all_args[split_index+1:]
+    else:
+        target_command = all_args
 
-    target_command = sys.argv[1:]
+    if not target_command:
+        print("Error: No target executable specified.")
+        sys.exit(1)
 
     if not check_sde_exists(SDE_PATH):
         print(f"Error: Intel SDE not found at '{SDE_PATH}'.")
@@ -121,13 +137,15 @@ def main():
         sys.exit(1)
 
     print(f"--- Starting SDE Compatibility Test ---")
-    print(f"Target: {' '.join(target_command)}")
+    if sde_extra_flags:
+        print(f"SDE Flags : {' '.join(sde_extra_flags)}")
+    print(f"Target    : {' '.join(target_command)}")
     print("-" * 40)
 
     results = []
 
     for arch in SDE_ARCHS:
-        res = run_test(arch, target_command)
+        res = run_test(arch, sde_extra_flags, target_command)
         results.append(res)
 
     print("\n" + "="*15 + " Detailed Report " + "="*15)
@@ -138,7 +156,7 @@ def main():
             print(f"Error Log (Stderr):\n{res.get('error', 'No Output')}")
             print("-" * 20)
         elif res['status'] == "PASS":
-            print(f"[{res['arch'].upper()}] Output:\n{res['output']}")
+            print(f"\n[{res['arch'].upper()}] Output:\n{res['output']}")
             pass
 
 if __name__ == "__main__":
